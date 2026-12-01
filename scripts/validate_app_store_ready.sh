@@ -39,7 +39,14 @@ plutil -lint "$INFO_PLIST" "$PRIVACY_PLIST" "$PROJECT_FILE" >/dev/null
 [[ "$(plist_value "$INFO_PLIST" CFBundleName)" == "MD阅读器" ]] || fail "CFBundleName must be MD阅读器"
 [[ "$(plist_value "$INFO_PLIST" LSApplicationCategoryType)" == "public.app-category.productivity" ]] || fail "App category must be Productivity"
 [[ "$(plist_value "$INFO_PLIST" LSSupportsOpeningDocumentsInPlace)" == "true" ]] || fail "Documents must open in place"
-[[ "$(plist_value "$INFO_PLIST" UIRequiresFullScreen)" == "true" ]] || fail "UIRequiresFullScreen should remain true for current layout"
+if plist_value "$INFO_PLIST" UIRequiresFullScreen >/dev/null; then
+  fail "Remove UIRequiresFullScreen to allow iPad window resizing"
+fi
+
+ipad_orientations="$(plist_value "$INFO_PLIST" 'UISupportedInterfaceOrientations~ipad')" || fail "Declare supported iPad orientations"
+for orientation in Portrait PortraitUpsideDown LandscapeLeft LandscapeRight; do
+  grep -Eq "^[[:space:]]+UIInterfaceOrientation${orientation}$" <<< "$ipad_orientations" || fail "iPad must support ${orientation} for multitasking"
+done
 
 for type_index in 0 1 2; do
   rank="$(/usr/libexec/PlistBuddy -c "Print :CFBundleDocumentTypes:$type_index:LSHandlerRank" "$INFO_PLIST" 2>/dev/null)"

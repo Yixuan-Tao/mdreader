@@ -30,7 +30,7 @@ final class DocumentStore: ObservableObject {
         }
     }
 
-    @Published var currentDocument: EditableDocument?
+    @Published private(set) var currentDocument: EditableDocument?
     @Published var recentDocuments: [RecentDocument] = []
     @Published var saveState: SaveState = .idle
     @Published var errorMessage: String?
@@ -53,30 +53,14 @@ final class DocumentStore: ObservableObject {
     }
 
     func open(url: URL) {
-        saveTask?.cancel()
-        activeSecurityURL?.stopAccessingSecurityScopedResource()
-        activeSecurityURL = nil
-
         guard let kind = DocumentKind.kind(for: url) else {
             errorMessage = "Unsupported file type. Choose .md, .markdown, .html, .htm, or .txt."
             return
         }
 
-        let didStartAccessing = url.startAccessingSecurityScopedResource()
-        if didStartAccessing {
-            activeSecurityURL = url
-        }
-
         do {
-            let document = try loadDocument(url: url, kind: kind)
-            currentDocument = document
-            saveState = document.isReadOnly ? .readOnly : .saved(.now)
-            remember(url: url, kind: kind)
+            try switchDocument(to: url, kind: kind)
         } catch {
-            if didStartAccessing {
-                url.stopAccessingSecurityScopedResource()
-                activeSecurityURL = nil
-            }
             errorMessage = "Could not open \(url.lastPathComponent): \(error.localizedDescription)"
         }
     }
@@ -101,16 +85,7 @@ final class DocumentStore: ObservableObject {
                 throw CocoaError(.fileReadUnsupportedScheme)
             }
 
-            let didStartAccessing = url.startAccessingSecurityScopedResource()
-            if didStartAccessing {
-                activeSecurityURL?.stopAccessingSecurityScopedResource()
-                activeSecurityURL = url
-            }
-
-            let document = try loadDocument(url: url, kind: kind)
-            currentDocument = document
-            saveState = document.isReadOnly ? .readOnly : .saved(.now)
-            remember(url: url, kind: kind)
+            try switchDocument(to: url, kind: kind)
         } catch {
             if showsUnavailableAlert {
                 unavailableRecentDocument = recentDocument
@@ -119,6 +94,8 @@ final class DocumentStore: ObservableObject {
     }
 
     func createNewDocument(kind: DocumentKind) {
+        guard saveImmediately() else { return }
+
         do {
             let directory = try FileManager.default.url(
                 for: .documentDirectory,
@@ -179,39 +156,38 @@ final class DocumentStore: ObservableObject {
         document.text = text
         document.isModified = true
         currentDocument = document
-        scheduleAutosave()
+        scheduleAutosave(for: document.id)
     }
 
     func setCurrentDocumentReadOnly(_ isReadOnly: Bool) {
-        guard var document = currentDocument else { return }
+        if isReadOnly && !saveImmediately() { return }
+
+        guard var document = currentDocument, document.isReadOnly != isReadOnly else { return }
         document.isReadOnly = isReadOnly
         currentDocument = document
         saveState = isReadOnly ? .readOnly : .saved(.now)
     }
 
-    func saveImmediately() {
+    private func saveImmediately() -> Bool {
         saveTask?.cancel()
         saveTask = nil
-        Task { await saveCurrentDocument() }
+        guard let documentID = currentDocument?.id else { return true }
+        return saveDocument(id: documentID)
     }
 
-    private func scheduleAutosave() {
+    private func scheduleAutosave(for documentID: UUID) {
         saveTask?.cancel()
         saveState = .pending
 
         saveTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(800))
             guard !Task.isCancelled else { return }
-            await self?.saveCurrentDocument()
+            _ = self?.saveDocument(id: documentID)
         }
     }
 
-    private func saveCurrentDocument() async {
-        guard var document = currentDocument else { return }
-        guard !document.isReadOnly else {
-            saveState = .readOnly
-            return
-        }
+    private func saveDocument(id: UUID) -> Bool {
+        guard var document = currentDocument, document.id == id, document.isModified else { return true }
         saveState = .saving
 
         do {
@@ -220,9 +196,30 @@ final class DocumentStore: ObservableObject {
             currentDocument = document
             saveState = .saved(.now)
             remember(url: document.url, kind: document.kind)
+            return true
         } catch {
             saveState = .failed(error.localizedDescription)
             errorMessage = "Could not save \(document.fileName): \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    private func switchDocument(to url: URL, kind: DocumentKind) throws {
+        guard saveImmediately() else { return }
+
+        let didStartAccessing = url.startAccessingSecurityScopedResource()
+        do {
+            let document = try loadDocument(url: url, kind: kind)
+            activeSecurityURL?.stopAccessingSecurityScopedResource()
+            activeSecurityURL = didStartAccessing ? url : nil
+            currentDocument = document
+            saveState = document.isReadOnly ? .readOnly : .saved(.now)
+            remember(url: url, kind: kind)
+        } catch {
+            if didStartAccessing {
+                url.stopAccessingSecurityScopedResource()
+            }
+            throw error
         }
     }
 

@@ -3,9 +3,7 @@ import SwiftUI
 struct EditorView: View {
     @EnvironmentObject private var store: DocumentStore
     @EnvironmentObject private var settingsStore: SettingsStore
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-
-    @State private var selectedMode = EditorMode.edit
+    @State private var layout = EditorLayout(singlePane: AppSettings.defaults.defaultEditorMode)
     @State private var didApplyDefaultMode = false
     @State private var previewText = ""
     @State private var previewTask: Task<Void, Never>?
@@ -15,8 +13,6 @@ struct EditorView: View {
     @State private var searchQuery = ""
     @State private var isTableOfContentsVisible = false
     @State private var targetAnchor: String?
-    @State private var regularDisplayMode = RegularEditorDisplayMode.split
-
     let document: EditableDocument
     var onFocusModeChanged: ((Bool) -> Void)?
 
@@ -26,47 +22,14 @@ struct EditorView: View {
     }
 
     var body: some View {
-        Group {
-            if horizontalSizeClass == .compact {
-                compactEditor
-            } else {
-                regularEditor
-            }
+        GeometryReader { proxy in
+            editor(canSplit: EditorLayout.canSplit(
+                width: proxy.size.width,
+                isPad: UIDevice.current.userInterfaceIdiom == .pad
+            ))
         }
-        .navigationTitle(horizontalSizeClass == .compact ? document.fileName : "")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if horizontalSizeClass == .compact {
-                ToolbarItem(placement: .principal) {
-                    saveStatusLabel
-                }
-            } else {
-                ToolbarItem(placement: .topBarTrailing) {
-                    saveStatusLabel
-                }
-            }
-
-            ToolbarItem(placement: .primaryAction) {
-                Menu {
-                    Button("Export HTML", action: exportHTML)
-                        .keyboardShortcut("e", modifiers: [.command, .shift])
-                    Button("Export PDF", action: exportPDF)
-                        .keyboardShortcut("p", modifiers: [.command])
-                } label: {
-                    Label("Export", systemImage: "square.and.arrow.up")
-                }
-            }
-
-            if isCurrentDocumentReadOnly {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        store.setCurrentDocumentReadOnly(false)
-                    } label: {
-                        Label("Unlock Editing", systemImage: "lock.open")
-                    }
-                }
-            }
-
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     isSearchVisible.toggle()
@@ -76,53 +39,42 @@ struct EditorView: View {
                 .keyboardShortcut("f", modifiers: [.command])
             }
 
-            if document.kind == .markdown {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        isTableOfContentsVisible = true
-                    } label: {
-                        Label("Table of Contents", systemImage: "list.bullet.indent")
-                    }
-                }
-            }
-
-            if horizontalSizeClass != .compact {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        ForEach(RegularEditorDisplayMode.allCases) { mode in
-                            Button {
-                                regularDisplayMode = mode
-                                onFocusModeChanged?(mode.isFocused)
-                            } label: {
-                                Label(mode.title, systemImage: mode.systemImage)
-                            }
+            ToolbarItem(placement: .primaryAction) {
+                Menu {
+                    if document.kind == .markdown {
+                        Button {
+                            isTableOfContentsVisible = true
+                        } label: {
+                            Label("Table of Contents", systemImage: "list.bullet.indent")
                         }
-                    } label: {
-                        Label(regularDisplayMode.title, systemImage: regularDisplayMode.systemImage)
                     }
-                    .keyboardShortcut("m", modifiers: [.command, .shift])
+
+                    if isCurrentDocumentReadOnly {
+                        Button {
+                            store.setCurrentDocumentReadOnly(false)
+                        } label: {
+                            Label("Unlock Editing", systemImage: "lock.open")
+                        }
+                    }
+
+                    Button("Export HTML", action: exportHTML)
+                        .keyboardShortcut("e", modifiers: [.command, .shift])
+                    Button("Export PDF", action: exportPDF)
+                        .keyboardShortcut("p", modifiers: [.command])
+                } label: {
+                    Label("Document Actions", systemImage: "ellipsis.circle")
                 }
             }
         }
         .onAppear {
             previewText = document.text
             applyDefaultModeIfNeeded()
-            if horizontalSizeClass != .compact {
-                onFocusModeChanged?(regularDisplayMode.isFocused)
-            }
         }
         .onDisappear {
-            onFocusModeChanged?(false)
+            previewTask?.cancel()
         }
         .onChange(of: document.text) { _, newValue in
             schedulePreviewRefresh(newValue)
-        }
-        .onChange(of: horizontalSizeClass) { _, newValue in
-            if newValue == .compact {
-                onFocusModeChanged?(false)
-            } else {
-                onFocusModeChanged?(regularDisplayMode.isFocused)
-            }
         }
         .sheet(item: $shareItem) { item in
             ShareSheet(items: [item.url])
@@ -131,7 +83,7 @@ struct EditorView: View {
             NavigationStack {
                 TableOfContentsView(headings: markdownHeadings) { heading in
                     targetAnchor = heading.anchor
-                    showPreview()
+                    layout.singlePane = .preview
                     isTableOfContentsVisible = false
                 }
             }
@@ -162,60 +114,45 @@ struct EditorView: View {
             .fixedSize()
     }
 
-    private var compactEditor: some View {
-        VStack(spacing: 0) {
+    private func editor(canSplit: Bool) -> some View {
+        let mode = layout.displayMode(canSplit: canSplit)
+        return VStack(spacing: 0) {
+            documentHeader(canSplit: canSplit, mode: mode)
             searchBar
 
-            Picker("Mode", selection: $selectedMode) {
-                ForEach(EditorMode.allCases) { mode in
-                    Label(mode.title, systemImage: mode.systemImage).tag(mode)
+            if !canSplit {
+                Picker("Mode", selection: $layout.singlePane) {
+                    ForEach(AppSettings.DefaultEditorMode.allCases) { pane in
+                        Text(pane.title).tag(pane)
+                    }
                 }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+
+                Divider()
             }
-            .pickerStyle(.segmented)
-            .padding([.horizontal, .top])
 
-            Divider()
-
-            if selectedMode == .edit {
-                sourceEditor
-            } else {
-                preview
-            }
-        }
-    }
-
-    private var regularEditor: some View {
-        VStack(spacing: 0) {
-            documentHeader
-
-            searchBar
-
-            switch regularDisplayMode {
-            case .split:
-                HStack(spacing: 0) {
-                    sourceEditor
-                        .frame(maxWidth: .infinity)
-
+            HStack(spacing: 0) {
+                if mode != .previewOnly {
+                    sourceEditor.frame(maxWidth: .infinity)
+                }
+                if mode == .split {
                     Divider()
-
-                    preview
-                        .frame(maxWidth: .infinity)
                 }
-            case .editOnly:
-                sourceEditor
-                    .frame(maxWidth: .infinity)
-            case .previewOnly:
-                preview
-                    .frame(maxWidth: .infinity)
+                if mode != .editOnly {
+                    preview.frame(maxWidth: .infinity)
+                }
             }
         }
     }
 
-    private var documentHeader: some View {
+    private func documentHeader(canSplit: Bool, mode: EditorDisplayMode) -> some View {
         HStack(spacing: 8) {
             Image(systemName: document.kind.systemImage)
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
 
             Text(document.fileName)
                 .font(.subheadline.weight(.semibold))
@@ -223,6 +160,24 @@ struct EditorView: View {
                 .truncationMode(.middle)
 
             Spacer(minLength: 12)
+
+            saveStatusLabel
+
+            if canSplit {
+                Menu {
+                    ForEach(EditorDisplayMode.allCases) { option in
+                        Button {
+                            layout.select(option)
+                            onFocusModeChanged?(option != .split)
+                        } label: {
+                            Label(option.title, systemImage: option.systemImage)
+                        }
+                    }
+                } label: {
+                    Label(mode.title, systemImage: mode.systemImage)
+                }
+                .keyboardShortcut("m", modifiers: [.command, .shift])
+            }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
@@ -230,15 +185,16 @@ struct EditorView: View {
         .overlay(alignment: .bottom) {
             Divider()
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(document.fileName)
     }
 
     private var sourceEditor: some View {
         ZStack(alignment: .topTrailing) {
             TextEditor(text: Binding(
                 get: { store.currentDocument?.text ?? document.text },
-                set: { store.updateText($0) }
+                set: { text in
+                    guard store.currentDocument?.id == document.id else { return }
+                    store.updateText(text)
+                }
             ))
             .font(.system(size: settingsStore.settings.editorFontSize, design: .monospaced))
             .scrollContentBackground(.hidden)
@@ -305,6 +261,7 @@ struct EditorView: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                 }
+                .accessibilityLabel("Close Find")
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
             }
@@ -395,21 +352,7 @@ struct EditorView: View {
         guard !didApplyDefaultMode else { return }
         didApplyDefaultMode = true
 
-        switch settingsStore.settings.defaultEditorMode {
-        case .edit:
-            selectedMode = .edit
-        case .preview:
-            selectedMode = .preview
-        }
-    }
-
-    private func showPreview() {
-        if horizontalSizeClass == .compact {
-            selectedMode = .preview
-        } else if regularDisplayMode == .editOnly {
-            regularDisplayMode = .previewOnly
-            onFocusModeChanged?(true)
-        }
+        layout.singlePane = settingsStore.settings.defaultEditorMode
     }
 
     private func exportHTML() {
@@ -487,28 +430,32 @@ private struct TableOfContentsView: View {
     }
 }
 
-private enum EditorMode: String, CaseIterable, Identifiable {
-    case edit
-    case preview
+struct EditorLayout {
+    var singlePane: AppSettings.DefaultEditorMode
+    private(set) var prefersSplit = true
 
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .edit: "Edit"
-        case .preview: "Preview"
-        }
+    static func canSplit(width: CGFloat, isPad: Bool) -> Bool {
+        isPad && width >= 640
     }
 
-    var systemImage: String {
-        switch self {
-        case .edit: "pencil"
-        case .preview: "doc.richtext"
+    func displayMode(canSplit: Bool) -> EditorDisplayMode {
+        if canSplit && prefersSplit {
+            return .split
+        }
+        return singlePane == .edit ? .editOnly : .previewOnly
+    }
+
+    mutating func select(_ mode: EditorDisplayMode) {
+        prefersSplit = mode == .split
+        switch mode {
+        case .split: break
+        case .editOnly: singlePane = .edit
+        case .previewOnly: singlePane = .preview
         }
     }
 }
 
-private enum RegularEditorDisplayMode: String, CaseIterable, Identifiable {
+enum EditorDisplayMode: String, CaseIterable, Identifiable {
     case split
     case editOnly
     case previewOnly
@@ -528,13 +475,6 @@ private enum RegularEditorDisplayMode: String, CaseIterable, Identifiable {
         case .split: "rectangle.split.2x1"
         case .editOnly: "pencil"
         case .previewOnly: "doc.richtext"
-        }
-    }
-
-    var isFocused: Bool {
-        switch self {
-        case .split: false
-        case .editOnly, .previewOnly: true
         }
     }
 }

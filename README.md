@@ -13,7 +13,7 @@ The app is designed for developers who need to quickly open README, CHANGELOG, M
 - Preview HTML and plain text locally.
 - Confirm external links before opening them in the system browser.
 - Export rendered documents as HTML or PDF.
-- Use iPhone single-pane mode or iPad split/fullscreen reading and editing layouts.
+- Read or edit in one pane on iPhone. On iPad, use side-by-side editing and preview when the window is wide enough, or switch between panes in a narrow multitasking window.
 
 ## Privacy
 

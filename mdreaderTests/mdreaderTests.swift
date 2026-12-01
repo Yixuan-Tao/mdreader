@@ -29,6 +29,38 @@ final class mdreaderTests: XCTestCase {
         XCTAssertNil(DocumentKind.kind(for: URL(fileURLWithPath: "/tmp/archive.pdf")))
     }
 
+    func testEditorOnlyOffersSplitWhenAnIPadDetailHasRoomForBothPanes() {
+        XCTAssertFalse(EditorLayout.canSplit(width: 900, isPad: false))
+        XCTAssertFalse(EditorLayout.canSplit(width: 639, isPad: true))
+        XCTAssertTrue(EditorLayout.canSplit(width: 640, isPad: true))
+    }
+
+    func testNarrowEditorUsesSelectedPaneAndRestoresSplitWhenItWidens() {
+        var layout = EditorLayout(singlePane: .preview)
+
+        XCTAssertEqual(layout.displayMode(canSplit: true), .split)
+        XCTAssertEqual(layout.displayMode(canSplit: false), .previewOnly)
+
+        layout.singlePane = .edit
+        XCTAssertEqual(layout.displayMode(canSplit: false), .editOnly)
+        XCTAssertEqual(layout.displayMode(canSplit: true), .split)
+    }
+
+    func testFocusedEditorKeepsTheSelectedPaneAcrossWindowSizes() {
+        var layout = EditorLayout(singlePane: .preview)
+        layout.select(.editOnly)
+
+        XCTAssertEqual(layout.displayMode(canSplit: false), .editOnly)
+        XCTAssertEqual(layout.displayMode(canSplit: true), .editOnly)
+
+        layout.singlePane = .preview
+        XCTAssertEqual(layout.displayMode(canSplit: true), .previewOnly)
+
+        layout.select(.split)
+        XCTAssertEqual(layout.displayMode(canSplit: true), .split)
+        XCTAssertEqual(layout.displayMode(canSplit: false), .previewOnly)
+    }
+
     func testMarkdownHTMLRendererEscapesUnsafeCharacters() {
         let html = MarkdownHTMLRenderer.render("# Hello <script>", title: "A & B")
 
@@ -315,6 +347,90 @@ final class mdreaderTests: XCTestCase {
         XCTAssertEqual(store.currentDocument?.text, "# From WeChat")
         XCTAssertNil(store.errorMessage)
         XCTAssertNotNil(userDefaults.object(forKey: "lastActiveAt") as? Date)
+    }
+
+    @MainActor
+    func testIncomingURLSavesPendingEditsBeforeOpeningAnotherFile() async throws {
+        let firstURL = temporaryDirectory.appendingPathComponent("First.md")
+        let secondURL = temporaryDirectory.appendingPathComponent("Second.md")
+        try "# First".write(to: firstURL, atomically: true, encoding: .utf8)
+        try "# Second".write(to: secondURL, atomically: true, encoding: .utf8)
+
+        let store = makeIsolatedDocumentStore()
+        store.openIncomingURL(firstURL)
+        store.setCurrentDocumentReadOnly(false)
+        store.updateText("# Edited first")
+        store.openIncomingURL(secondURL)
+
+        XCTAssertEqual(try String(contentsOf: firstURL, encoding: .utf8), "# Edited first")
+        let secondDocument = try XCTUnwrap(store.currentDocument)
+        XCTAssertEqual(secondDocument.fileName, "Second.md")
+        XCTAssertEqual(secondDocument.text, "# Second")
+
+        store.setCurrentDocumentReadOnly(false)
+        let secondSaveState = store.saveState
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertEqual(store.saveState, secondSaveState)
+        XCTAssertEqual(try String(contentsOf: secondURL, encoding: .utf8), "# Second")
+    }
+
+    @MainActor
+    func testReopeningRecentDocumentSavesPendingEditsToPreviousFile() throws {
+        let firstURL = temporaryDirectory.appendingPathComponent("First.md")
+        let secondURL = temporaryDirectory.appendingPathComponent("Second.md")
+        try "# First".write(to: firstURL, atomically: true, encoding: .utf8)
+        try "# Second".write(to: secondURL, atomically: true, encoding: .utf8)
+
+        let store = makeIsolatedDocumentStore()
+        store.open(url: secondURL)
+        let recent = try XCTUnwrap(store.recentDocuments.first)
+        store.open(url: firstURL)
+        store.setCurrentDocumentReadOnly(false)
+        store.updateText("# Edited first")
+        store.reopen(recent)
+
+        XCTAssertEqual(try String(contentsOf: firstURL, encoding: .utf8), "# Edited first")
+        XCTAssertEqual(store.currentDocument?.fileName, "Second.md")
+        XCTAssertEqual(try String(contentsOf: secondURL, encoding: .utf8), "# Second")
+    }
+
+    @MainActor
+    func testFailedSaveKeepsPendingEditsUntilFileSwitchCanBeRetried() throws {
+        let firstDirectory = temporaryDirectory.appendingPathComponent("First", isDirectory: true)
+        try FileManager.default.createDirectory(at: firstDirectory, withIntermediateDirectories: false)
+        let firstURL = firstDirectory.appendingPathComponent("First.md")
+        let secondURL = temporaryDirectory.appendingPathComponent("Second.md")
+        try "# First".write(to: firstURL, atomically: true, encoding: .utf8)
+        try "# Second".write(to: secondURL, atomically: true, encoding: .utf8)
+
+        let store = makeIsolatedDocumentStore()
+        store.open(url: firstURL)
+        store.setCurrentDocumentReadOnly(false)
+        store.updateText("# Edited first")
+        let editedDocument = try XCTUnwrap(store.currentDocument)
+        try FileManager.default.removeItem(at: firstDirectory)
+
+        store.openIncomingURL(secondURL)
+
+        XCTAssertEqual(store.currentDocument, editedDocument)
+        XCTAssertTrue(store.errorMessage?.hasPrefix("Could not save First.md:") == true)
+        if case .failed = store.saveState {} else {
+            XCTFail("Expected a save failure, got \(store.saveState)")
+        }
+
+        try FileManager.default.createDirectory(at: firstDirectory, withIntermediateDirectories: false)
+        store.openIncomingURL(secondURL)
+
+        XCTAssertEqual(try String(contentsOf: firstURL, encoding: .utf8), "# Edited first")
+        XCTAssertEqual(store.currentDocument?.fileName, "Second.md")
+    }
+
+    @MainActor
+    private func makeIsolatedDocumentStore() -> DocumentStore {
+        let suiteName = "mdreaderTests.\(UUID().uuidString)"
+        let userDefaults = UserDefaults(suiteName: suiteName)!
+        addTeardownBlock { userDefaults.removePersistentDomain(forName: suiteName) }
+        return DocumentStore(userDefaults: userDefaults)
     }
 
     @MainActor

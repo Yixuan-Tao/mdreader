@@ -2,23 +2,17 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject private var store: DocumentStore
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
     @State private var showingPicker = false
     @State private var showingSettings = false
     @State private var didHandleStartup = false
     @State private var columnVisibility = NavigationSplitViewVisibility.all
+    @State private var preferredCompactColumn = NavigationSplitViewColumn.sidebar
 
     private let startupResumeWindow: TimeInterval = 30 * 60
 
     var body: some View {
-        Group {
-            if horizontalSizeClass == .compact {
-                compactContent
-            } else {
-                splitContent
-            }
-        }
+        splitContent
         .sheet(isPresented: $showingPicker) {
             DocumentPicker { url in
                 showingPicker = false
@@ -62,6 +56,15 @@ struct ContentView: View {
             showingPicker = false
             store.openIncomingURL(url)
         }
+        .onChange(of: store.currentDocument?.id, initial: true) { _, documentID in
+            columnVisibility = .all
+            preferredCompactColumn = documentID == nil ? .sidebar : .detail
+        }
+        .onChange(of: store.errorMessage) { _, message in
+            if message != nil, case .failed = store.saveState {
+                preferredCompactColumn = .detail
+            }
+        }
         .onChange(of: scenePhase) { _, newValue in
             if newValue == .background || newValue == .inactive {
                 store.markAppActive()
@@ -82,31 +85,11 @@ struct ContentView: View {
         store.markAppActive()
     }
 
-    @ViewBuilder
-    private var compactContent: some View {
-        if let document = store.currentDocument {
-            NavigationStack {
-                EditorView(document: document)
-                    .id(document.id)
-                    .toolbar {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button {
-                                store.currentDocument = nil
-                            } label: {
-                                Label("Documents", systemImage: "chevron.left")
-                            }
-                        }
-                    }
-            }
-        } else {
-            NavigationStack {
-                documentList
-            }
-        }
-    }
-
     private var splitContent: some View {
-        NavigationSplitView(columnVisibility: $columnVisibility) {
+        NavigationSplitView(
+            columnVisibility: $columnVisibility,
+            preferredCompactColumn: $preferredCompactColumn
+        ) {
             documentList
         } detail: {
             if let document = store.currentDocument {
